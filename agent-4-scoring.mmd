@@ -1,0 +1,20 @@
+%% Agent 4 — TAM → SQL Scoring
+%% BANT-S extraction + composite scoring with Claude.
+
+flowchart LR
+    IN[Net-new validated lead] --> P1[Prompt 1: Extract<br/>structured BANT-S signals<br/>as JSON]
+    P1 --> C1[Claude API<br/>temp=0.2]
+    C1 --> J1[Parsed JSON:<br/>budget_band, authority_tier,<br/>need_signals[], timeline_window,<br/>sc_fit_score]
+    J1 --> P2[Prompt 2: Score lead 0–100<br/>using weighted BANT-S formula<br/>+ explanation]
+    P2 --> C2[Claude API<br/>temp=0]
+    C2 --> J2[score: 0–100<br/>tier: Hot/Warm/Cold<br/>reasoning: string]
+    J2 --> G{Score > 70?<br/>+ sales-lead<br/>weekly approval}
+    G -->|yes| HUB[HubSpot:<br/>Create Deal<br/>Stage = SQL<br/>Owner = round-robin]
+    G -->|no| NUR[HubSpot:<br/>Add to nurture<br/>Owner = marketing]
+    HUB --> OUT[Pass to Agent 5]
+
+    style IN fill:#fff3e0,stroke:#f57c00
+    style OUT fill:#fff3e0,stroke:#f57c00
+    style C1 fill:#fff3e0,stroke:#f57c00
+    style C2 fill:#fff3e0,stroke:#f57c00
+    style G fill:#fffde7,stroke:#f9a825

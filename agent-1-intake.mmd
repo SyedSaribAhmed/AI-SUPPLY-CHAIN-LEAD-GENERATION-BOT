@@ -1,0 +1,18 @@
+%% Agent 1 — Intake & Scraping
+%% Sequence diagram showing form-to-storage path with enrichment.
+
+sequenceDiagram
+    participant F as Form (Typeform)
+    participant M as Make.com
+    participant Ap as Apify
+    participant Ao as Apollo.io
+    participant S as Storage (Sheet)
+
+    F->>M: webhook POST /lead
+    M->>M: normalize fields (trim, lowercase email, parse phone)
+    M->>Ap: trigger LinkedIn company actor
+    Ap-->>M: company size, industry, HQ, tech stack
+    M->>Ao: enrich domain
+    Ao-->>M: revenue band, employee count, funding, key contacts
+    M->>S: write intake_record.json
+    M->>M: emit Gate 1 check

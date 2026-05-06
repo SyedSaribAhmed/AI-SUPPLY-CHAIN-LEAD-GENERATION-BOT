@@ -1,0 +1,25 @@
+%% Agent 5 — Outreach Drafting & Send
+%% Human-in-the-loop email approval and send via Instantly.ai.
+
+sequenceDiagram
+    participant A4 as Agent 4 output
+    participant CL as Claude (drafting)
+    participant SL as Slack (rep)
+    participant FB as Feedback Sheet
+    participant IN as Instantly.ai
+    participant HU as HubSpot
+
+    A4->>CL: pass scored lead JSON + outreach template
+    CL->>CL: draft subject + body + 2 variants
+    CL->>SL: post to #lead-approvals channel<br/>with Approve/Edit/Reject buttons
+    SL-->>SL: rep reviews (target: <30 min SLA)
+    alt Approved as-is
+        SL->>IN: send via assigned mailbox
+    else Edited
+        SL->>FB: log diff (original vs edited)
+        SL->>IN: send edited version
+    else Rejected
+        SL->>HU: archive + log rejection reason
+    end
+    IN->>HU: log activity
+    IN-->>SL: notify on reply/open

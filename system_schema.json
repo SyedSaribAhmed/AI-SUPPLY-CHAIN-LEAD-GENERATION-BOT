@@ -1,0 +1,298 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/your-org/supply-chain-lead-automation/system_schema.json",
+  "title": "Supply Chain Lead Pipeline — System Schema",
+  "description": "Canonical data model for every record flowing through the 5-agent pipeline. Each agent reads its input contract and writes its output contract. The full LeadRecord is the union of all stages.",
+  "version": "2.1.0",
+  "type": "object",
+  "definitions": {
+
+    "RawFormSubmission": {
+      "type": "object",
+      "description": "Raw payload received from Typeform/HubSpot form webhook.",
+      "required": ["company_name", "business_email", "mode_of_freight", "annual_freight_spend_band", "pain_point", "timeline"],
+      "properties": {
+        "form_id": { "type": "string" },
+        "submitted_at": { "type": "string", "format": "date-time" },
+        "company_name": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "business_email": { "type": "string", "format": "email" },
+        "contact_name": { "type": "string" },
+        "title": { "type": "string" },
+        "phone": { "type": "string" },
+        "country": { "type": "string", "pattern": "^[A-Z]{2}$" },
+        "mode_of_freight": {
+          "type": "array",
+          "items": { "enum": ["Ocean", "Air", "FTL", "LTL", "Parcel", "Intermodal", "Warehousing"] },
+          "minItems": 1
+        },
+        "annual_freight_spend_band": {
+          "enum": ["<$500K", "$500K-1M", "$1-5M", "$5-10M", "$10M+"]
+        },
+        "lanes": { "type": "string", "description": "Free text, e.g. 'China → US West Coast'" },
+        "commodity_type": { "enum": ["Standard", "Hazmat", "Cold-chain", "Oversized", "Other"] },
+        "current_provider": { "type": "string" },
+        "pain_point": { "type": "string", "minLength": 50 },
+        "timeline": { "enum": ["Immediate", "1-3 months", "3-6 months", "Exploring"] }
+      }
+    },
+
+    "IntakeRecord": {
+      "type": "object",
+      "description": "Output of Agent 1 (Intake & Scraping).",
+      "required": ["lead_id", "received_at", "raw_form", "domain", "is_personal_email"],
+      "properties": {
+        "lead_id": { "type": "string", "format": "uuid" },
+        "received_at": { "type": "string", "format": "date-time" },
+        "raw_form": { "$ref": "#/definitions/RawFormSubmission" },
+        "domain": { "type": "string" },
+        "domain_hash": { "type": "string", "description": "SHA-256 of normalized domain" },
+        "is_personal_email": { "type": "boolean" },
+        "linkedin_data": {
+          "type": ["object", "null"],
+          "properties": {
+            "company_size": { "type": "string" },
+            "industry": { "type": "string" },
+            "headquarters": { "type": "string" },
+            "founded_year": { "type": "integer" },
+            "specialties": { "type": "array", "items": { "type": "string" } },
+            "key_employee_titles": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "apollo_data": {
+          "type": ["object", "null"],
+          "properties": {
+            "revenue_band": { "type": "string" },
+            "employee_count": { "type": "integer" },
+            "funding_stage": { "type": "string" },
+            "technologies": { "type": "array", "items": { "type": "string" } },
+            "key_contacts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "title": { "type": "string" },
+                  "linkedin_url": { "type": "string", "format": "uri" }
+                }
+              }
+            }
+          }
+        },
+        "gate_1_passed": { "type": "boolean" },
+        "gate_1_reasons": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+
+    "ValidationRecord": {
+      "type": "object",
+      "description": "Output of Agent 2 (Lead Validation via Perplexity).",
+      "required": ["lead_id", "validation_score", "is_operating", "mode_match"],
+      "properties": {
+        "lead_id": { "type": "string", "format": "uuid" },
+        "validation_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "is_operating": { "type": "boolean" },
+        "mode_match": { "type": "boolean" },
+        "revenue_estimate_usd": { "type": ["integer", "null"] },
+        "shipment_volume_band": { "type": ["string", "null"] },
+        "rfp_open": { "type": "boolean" },
+        "contract_renewal_window_days": { "type": ["integer", "null"] },
+        "red_flags": { "type": "array", "items": { "type": "string" } },
+        "perplexity_citations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "query_id": { "enum": ["operating", "mode", "scale", "triggers"] },
+              "url": { "type": "string", "format": "uri" },
+              "snippet": { "type": "string" }
+            }
+          }
+        },
+        "gate_2_passed": { "type": "boolean" }
+      }
+    },
+
+    "DeduplicationRecord": {
+      "type": "object",
+      "description": "Output of Agent 3 (Deduplication).",
+      "required": ["lead_id", "dedup_outcome"],
+      "properties": {
+        "lead_id": { "type": "string", "format": "uuid" },
+        "dedup_outcome": {
+          "enum": ["net_new", "exact_duplicate_merged", "fuzzy_match_pending_review", "fuzzy_match_confirmed_dup", "fuzzy_match_confirmed_new"]
+        },
+        "matched_hubspot_id": { "type": ["string", "null"] },
+        "fuzzy_match_score": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+        "matched_company_name": { "type": ["string", "null"] },
+        "owning_rep_id": { "type": ["string", "null"] },
+        "gate_3_passed": { "type": "boolean" }
+      }
+    },
+
+    "BANTSExtraction": {
+      "type": "object",
+      "description": "Output of Agent 4, Prompt 1 (Claude BANT-S signal extraction).",
+      "required": ["budget_band", "authority_tier", "need_signals", "timeline_window_days", "sc_fit_score"],
+      "properties": {
+        "budget_band": { "enum": ["under_500k", "500k_to_1M", "1M_to_5M", "5M_to_10M", "over_10M"] },
+        "budget_evidence": { "type": "string" },
+        "authority_tier": { "enum": ["c_suite", "decision_maker", "influencer", "user", "unknown"] },
+        "authority_evidence": { "type": "string" },
+        "need_signals": {
+          "type": "array",
+          "items": { "enum": ["capacity_constraint", "cost_pressure", "visibility_gap", "compliance_risk", "service_failure", "expansion", "diversification"] }
+        },
+        "need_evidence": { "type": "string" },
+        "timeline_window_days": { "type": "integer", "minimum": 0 },
+        "timeline_evidence": { "type": "string" },
+        "sc_fit_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "sc_fit_evidence": { "type": "string" }
+      }
+    },
+
+    "ScoringRecord": {
+      "type": "object",
+      "description": "Output of Agent 4, Prompt 2 (composite scoring).",
+      "required": ["lead_id", "sql_score", "tier", "reasoning"],
+      "properties": {
+        "lead_id": { "type": "string", "format": "uuid" },
+        "bant_s_extraction": { "$ref": "#/definitions/BANTSExtraction" },
+        "sql_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "tier": { "enum": ["Hot", "Warm", "Cold", "Disqualified"] },
+        "reasoning": { "type": "string" },
+        "estimated_acv_usd": { "type": ["integer", "null"] },
+        "recommended_owner": { "type": "string", "description": "HubSpot owner ID or rep persona" },
+        "recommended_play": { "type": "string", "description": "Sales play key, e.g. 'displacement_play_v3'" },
+        "scoring_model_version": { "type": "string" },
+        "gate_4_passed": { "type": "boolean" }
+      }
+    },
+
+    "OutreachRecord": {
+      "type": "object",
+      "description": "Output of Agent 5 (Outreach Drafting & Send).",
+      "required": ["lead_id", "outreach_state"],
+      "properties": {
+        "lead_id": { "type": "string", "format": "uuid" },
+        "outreach_state": { "enum": ["drafted", "pending_approval", "approved", "edited", "sent", "rejected", "fallback_template"] },
+        "variant_a": {
+          "type": "object",
+          "properties": {
+            "subject": { "type": "string" },
+            "body_html": { "type": "string" },
+            "angle": { "type": "string" }
+          }
+        },
+        "variant_b": {
+          "type": "object",
+          "properties": {
+            "subject": { "type": "string" },
+            "body_html": { "type": "string" },
+            "angle": { "type": "string" }
+          }
+        },
+        "fact_grounding_audit": {
+          "type": "object",
+          "properties": {
+            "pass": { "type": "boolean" },
+            "unsourced_claims": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "rep_action": {
+          "type": "object",
+          "properties": {
+            "rep_id": { "type": "string" },
+            "action": { "enum": ["approve_a", "approve_b", "edit", "reject"] },
+            "edited_subject": { "type": ["string", "null"] },
+            "edited_body": { "type": ["string", "null"] },
+            "rejection_reason": { "type": ["string", "null"] },
+            "responded_at": { "type": "string", "format": "date-time" },
+            "response_latency_seconds": { "type": "integer" }
+          }
+        },
+        "send_record": {
+          "type": "object",
+          "properties": {
+            "instantly_message_id": { "type": "string" },
+            "mailbox_used": { "type": "string" },
+            "sent_at": { "type": "string", "format": "date-time" },
+            "preflight_checks_passed": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "diff_captured": {
+          "type": "object",
+          "description": "Captured for the feedback loop. Powers weekly prompt retuning.",
+          "properties": {
+            "subject_diff": { "type": "string" },
+            "body_diff": { "type": "string" },
+            "logged_to_sheet_at": { "type": "string", "format": "date-time" }
+          }
+        },
+        "gate_5_passed": { "type": "boolean" }
+      }
+    },
+
+    "PipelineOutcome": {
+      "type": "object",
+      "description": "Terminal state of a lead's journey through the pipeline. Written to BigQuery on every lead.",
+      "required": ["lead_id", "terminal_state", "completed_at"],
+      "properties": {
+        "lead_id": { "type": "string", "format": "uuid" },
+        "terminal_state": {
+          "enum": [
+            "sent_outreach",
+            "merged_existing_contact",
+            "added_to_nurture",
+            "validation_failed",
+            "deduplication_blocked",
+            "scoring_below_threshold",
+            "rep_rejected",
+            "quarantined",
+            "errored"
+          ]
+        },
+        "completed_at": { "type": "string", "format": "date-time" },
+        "total_latency_seconds": { "type": "integer" },
+        "total_cost_usd": { "type": "number" },
+        "agent_costs": {
+          "type": "object",
+          "properties": {
+            "agent_1_intake_usd": { "type": "number" },
+            "agent_2_validation_usd": { "type": "number" },
+            "agent_3_dedup_usd": { "type": "number" },
+            "agent_4_scoring_usd": { "type": "number" },
+            "agent_5_outreach_usd": { "type": "number" }
+          }
+        },
+        "agent_latencies": {
+          "type": "object",
+          "properties": {
+            "agent_1_ms": { "type": "integer" },
+            "agent_2_ms": { "type": "integer" },
+            "agent_3_ms": { "type": "integer" },
+            "agent_4_ms": { "type": "integer" },
+            "agent_5_ms_to_send": { "type": "integer" }
+          }
+        }
+      }
+    },
+
+    "LeadRecord": {
+      "type": "object",
+      "description": "Master record. Union of all stages. Stored in BigQuery; partial materialization in HubSpot.",
+      "required": ["lead_id", "intake"],
+      "properties": {
+        "lead_id": { "type": "string", "format": "uuid" },
+        "intake": { "$ref": "#/definitions/IntakeRecord" },
+        "validation": { "$ref": "#/definitions/ValidationRecord" },
+        "deduplication": { "$ref": "#/definitions/DeduplicationRecord" },
+        "scoring": { "$ref": "#/definitions/ScoringRecord" },
+        "outreach": { "$ref": "#/definitions/OutreachRecord" },
+        "outcome": { "$ref": "#/definitions/PipelineOutcome" }
+      }
+    }
+  },
+
+  "type": "object",
+  "$ref": "#/definitions/LeadRecord"
+}

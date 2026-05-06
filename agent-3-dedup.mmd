@@ -1,0 +1,17 @@
+%% Agent 3 — Deduplication
+%% Domain hash + fuzzy match against HubSpot.
+
+flowchart TD
+    IN[Validated lead] --> H[Compute domain hash<br/>SHA-256 of normalized domain]
+    H --> Q1[Query HubSpot by domain_hash]
+    Q1 --> E1{Exact match?}
+    E1 -->|yes| MERGE[Merge: append form data<br/>to existing contact + alert owner rep]
+    E1 -->|no| F[Fuzzy match on company name<br/>Levenshtein + token sort ratio<br/>threshold = 88]
+    F --> E2{Fuzzy match?}
+    E2 -->|yes| REVIEW[Flag for human review<br/>Slack: 'possible dup, confirm']
+    E2 -->|no| OUT[Pass to Agent 4 as net-new]
+
+    style IN fill:#e8f5e9,stroke:#388e3c
+    style OUT fill:#e8f5e9,stroke:#388e3c
+    style E1 fill:#fffde7,stroke:#f9a825
+    style E2 fill:#fffde7,stroke:#f9a825

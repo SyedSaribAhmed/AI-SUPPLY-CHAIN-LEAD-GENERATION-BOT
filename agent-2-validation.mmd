@@ -1,0 +1,15 @@
+%% Agent 2 — Lead Validation
+%% Live web validation via Perplexity API.
+
+flowchart LR
+    IN[Enriched record] --> Q[Build 4 Perplexity queries:<br/>1. Is COMPANY currently operating?<br/>2. Does COMPANY ship via MODE?<br/>3. What is COMPANY's stated logistics scale?<br/>4. Recent news / RFP signals?]
+    Q --> P[Perplexity API<br/>sonar-large model]
+    P --> J[Parse JSON responses]
+    J --> S[Compute validation score<br/>0–100]
+    S --> G{Score > 60?}
+    G -->|yes| OUT[Pass to Agent 3]
+    G -->|no| NQ[Nurture queue<br/>+ reason logged]
+
+    style IN fill:#f3e5f5,stroke:#7b1fa2
+    style P fill:#f3e5f5,stroke:#7b1fa2
+    style G fill:#fffde7,stroke:#f9a825

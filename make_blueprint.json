@@ -1,0 +1,624 @@
+{
+  "name": "Supply Chain Lead Qualification & Outreach Pipeline",
+  "version": "2.1.0",
+  "description": "5-agent Waterfall pipeline for inbound lead qualification, scoring, and human-approved outreach. Built for a US-based supply chain management company processing 200+ leads/week.",
+  "author": "AI Ops Team",
+  "last_updated": "2026-05-06",
+  "metadata": {
+    "instant": true,
+    "version": 1,
+    "scenario": {
+      "roundtrips": 1,
+      "maxErrors": 3,
+      "autoCommit": true,
+      "autoCommitTriggerLast": true,
+      "sequential": false,
+      "confidential": false,
+      "dataloss": false,
+      "dlq": true,
+      "freshVariables": false
+    },
+    "designer": {
+      "orphans": []
+    },
+    "zone": "us1.make.com",
+    "notes": [
+      {
+        "moduleIds": [1],
+        "content": "<p>Webhook entry point. Receives Typeform/HubSpot form submission.</p>"
+      }
+    ]
+  },
+  "flow": [
+    {
+      "id": 1,
+      "module": "gateway:CustomWebHook",
+      "version": 1,
+      "parameters": {
+        "hook": "lead_intake_webhook",
+        "maxResults": 1
+      },
+      "mapper": {},
+      "metadata": {
+        "designer": {
+          "x": 0,
+          "y": 0,
+          "name": "Form Submission Webhook"
+        },
+        "restore": {
+          "parameters": {
+            "hook": {
+              "label": "Inbound Lead Webhook"
+            }
+          }
+        },
+        "expect": [
+          { "name": "company_name", "type": "text", "required": true },
+          { "name": "business_email", "type": "email", "required": true },
+          { "name": "contact_name", "type": "text" },
+          { "name": "title", "type": "text" },
+          { "name": "phone", "type": "text" },
+          { "name": "mode_of_freight", "type": "array" },
+          { "name": "annual_freight_spend_band", "type": "text" },
+          { "name": "lanes", "type": "text" },
+          { "name": "commodity_type", "type": "text" },
+          { "name": "current_provider", "type": "text" },
+          { "name": "pain_point", "type": "text" },
+          { "name": "timeline", "type": "text" }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "module": "util:SetVariables",
+      "version": 1,
+      "parameters": {},
+      "mapper": {
+        "scope": "roundtrip",
+        "variables": [
+          { "name": "lead_id", "value": "{{uuid}}" },
+          { "name": "received_at", "value": "{{now}}" },
+          { "name": "domain", "value": "{{lower(split(1.business_email; '@')[2])}}" },
+          { "name": "personal_email_domains", "value": "gmail.com,yahoo.com,outlook.com,hotmail.com,proton.me,icloud.com,aol.com" }
+        ]
+      },
+      "metadata": {
+        "designer": { "x": 300, "y": 0, "name": "Initialize Variables" }
+      }
+    },
+    {
+      "id": 3,
+      "module": "datastore:CheckForRecord",
+      "version": 1,
+      "parameters": {
+        "datastore": "lead_idempotency_keys"
+      },
+      "mapper": {
+        "key": "{{sha256(1.business_email + 1.form_id + floor(timestamp/300))}}"
+      },
+      "metadata": {
+        "designer": { "x": 600, "y": 0, "name": "Idempotency Check" }
+      }
+    },
+    {
+      "id": 4,
+      "module": "builtin:BasicRouter",
+      "version": 1,
+      "mapper": null,
+      "metadata": {
+        "designer": { "x": 900, "y": 0, "name": "Router: Duplicate?" }
+      },
+      "routes": [
+        {
+          "condition": "{{3.exists}} = true",
+          "label": "Duplicate → exit",
+          "flow": [
+            {
+              "id": 5,
+              "module": "util:Sleep",
+              "parameters": { "duration": 0 },
+              "metadata": { "designer": { "x": 1200, "y": -200, "name": "Exit Pipeline" } }
+            }
+          ]
+        },
+        {
+          "condition": "{{3.exists}} = false",
+          "label": "Net new → continue",
+          "flow": [
+            {
+              "id": 10,
+              "module": "comment:AgentBoundary",
+              "parameters": {
+                "comment": "═══════════ AGENT 1: INTAKE & SCRAPING ═══════════"
+              },
+              "metadata": { "designer": { "x": 1200, "y": 100, "name": "Agent 1 Start" } }
+            },
+            {
+              "id": 11,
+              "module": "apify:RunActor",
+              "version": 2,
+              "parameters": {
+                "actorId": "apify/linkedin-company-scraper",
+                "build": "latest",
+                "memory": 512,
+                "timeout": 60
+              },
+              "mapper": {
+                "input": {
+                  "domain": "{{2.domain}}",
+                  "extractFields": ["company_size", "industry", "headquarters", "founded", "specialties", "employee_titles"]
+                }
+              },
+              "metadata": { "designer": { "x": 1500, "y": 0, "name": "Apify: LinkedIn Scrape" } }
+            },
+            {
+              "id": 12,
+              "module": "apollo:EnrichByDomain",
+              "version": 1,
+              "parameters": {},
+              "mapper": {
+                "domain": "{{2.domain}}",
+                "include": ["revenue_band", "employee_count", "funding_stage", "technologies", "key_contacts"]
+              },
+              "metadata": { "designer": { "x": 1500, "y": 200, "name": "Apollo: Firmographics" } }
+            },
+            {
+              "id": 13,
+              "module": "json:CreateJSON",
+              "version": 1,
+              "parameters": {
+                "type": "intake_record"
+              },
+              "mapper": {
+                "lead_id": "{{2.lead_id}}",
+                "received_at": "{{2.received_at}}",
+                "raw_form": "{{1}}",
+                "domain": "{{2.domain}}",
+                "is_personal_email": "{{contains(2.personal_email_domains; 2.domain)}}",
+                "linkedin_data": "{{11.output}}",
+                "apollo_data": "{{12.output}}"
+              },
+              "metadata": { "designer": { "x": 1800, "y": 100, "name": "Build Intake Record" } }
+            },
+            {
+              "id": 14,
+              "module": "builtin:BasicRouter",
+              "version": 1,
+              "metadata": { "designer": { "x": 2100, "y": 100, "name": "🚪 Phase Gate 1" } },
+              "routes": [
+                {
+                  "condition": "{{13.linkedin_data}} != null OR {{13.apollo_data}} != null",
+                  "label": "Pass → Agent 2",
+                  "flow": [
+                    {
+                      "id": 20,
+                      "module": "comment:AgentBoundary",
+                      "parameters": { "comment": "═══════════ AGENT 2: VALIDATION ═══════════" },
+                      "metadata": { "designer": { "x": 2400, "y": 100, "name": "Agent 2 Start" } }
+                    },
+                    {
+                      "id": 21,
+                      "module": "perplexity:Query",
+                      "version": 1,
+                      "parameters": { "model": "sonar-large-online" },
+                      "mapper": {
+                        "query": "Is {{1.company_name}} ({{2.domain}}) currently operating? Recent news from last 90 days only. Return JSON: {is_operating: bool, evidence: string, red_flags: array}"
+                      },
+                      "metadata": { "designer": { "x": 2700, "y": 0, "name": "Perplexity Q1: Operating?" } }
+                    },
+                    {
+                      "id": 22,
+                      "module": "perplexity:Query",
+                      "version": 1,
+                      "parameters": { "model": "sonar-large-online" },
+                      "mapper": {
+                        "query": "Does {{1.company_name}} ship via {{join(1.mode_of_freight; ', ')}}? Public evidence only. JSON: {mode_match: bool, evidence: string}"
+                      },
+                      "metadata": { "designer": { "x": 2700, "y": 200, "name": "Perplexity Q2: Mode" } }
+                    },
+                    {
+                      "id": 23,
+                      "module": "perplexity:Query",
+                      "version": 1,
+                      "parameters": { "model": "sonar-large-online" },
+                      "mapper": {
+                        "query": "What is {{1.company_name}}'s logistics scale? JSON: {revenue_estimate_usd: number, shipment_volume_band: string, warehouses: number}"
+                      },
+                      "metadata": { "designer": { "x": 2700, "y": 400, "name": "Perplexity Q3: Scale" } }
+                    },
+                    {
+                      "id": 24,
+                      "module": "perplexity:Query",
+                      "version": 1,
+                      "parameters": { "model": "sonar-large-online" },
+                      "mapper": {
+                        "query": "Has {{1.company_name}} issued an RFP for logistics or 3PL services in last 6 months? JSON: {rfp_open: bool, contract_renewal_window_days: number}"
+                      },
+                      "metadata": { "designer": { "x": 2700, "y": 600, "name": "Perplexity Q4: Triggers" } }
+                    },
+                    {
+                      "id": 25,
+                      "module": "util:ComputeFunction",
+                      "parameters": {
+                        "function": "validation_score",
+                        "expression": "(21.is_operating ? 30 : 0) + (22.mode_match ? 25 : 0) + (23.revenue_estimate_usd >= 10000000 ? 20 : 10) + (24.rfp_open ? 25 : (24.contract_renewal_window_days < 90 ? 15 : 0))"
+                      },
+                      "mapper": {},
+                      "metadata": { "designer": { "x": 3000, "y": 300, "name": "Compute Validation Score" } }
+                    },
+                    {
+                      "id": 26,
+                      "module": "builtin:BasicRouter",
+                      "metadata": { "designer": { "x": 3300, "y": 300, "name": "🚪 Phase Gate 2" } },
+                      "routes": [
+                        {
+                          "condition": "{{25.validation_score}} > 60 AND length(21.red_flags) = 0",
+                          "label": "Pass → Agent 3",
+                          "flow": [
+                            {
+                              "id": 30,
+                              "module": "comment:AgentBoundary",
+                              "parameters": { "comment": "═══════════ AGENT 3: DEDUPLICATION ═══════════" },
+                              "metadata": { "designer": { "x": 3600, "y": 300, "name": "Agent 3 Start" } }
+                            },
+                            {
+                              "id": 31,
+                              "module": "hubspot:SearchContacts",
+                              "version": 3,
+                              "parameters": {},
+                              "mapper": {
+                                "filterGroups": [
+                                  { "filters": [{ "propertyName": "domain_hash", "operator": "EQ", "value": "{{sha256(2.domain)}}" }] }
+                                ]
+                              },
+                              "metadata": { "designer": { "x": 3900, "y": 200, "name": "HubSpot: Domain Hash Lookup" } }
+                            },
+                            {
+                              "id": 32,
+                              "module": "util:FuzzyMatch",
+                              "parameters": {
+                                "algorithm": "token_sort_ratio",
+                                "threshold": 88
+                              },
+                              "mapper": {
+                                "needle": "{{1.company_name}}",
+                                "haystack": "{{hubspot:companies_last_18mo}}"
+                              },
+                              "metadata": { "designer": { "x": 3900, "y": 400, "name": "Fuzzy Company Match" } }
+                            },
+                            {
+                              "id": 33,
+                              "module": "builtin:BasicRouter",
+                              "metadata": { "designer": { "x": 4200, "y": 300, "name": "🚪 Phase Gate 3" } },
+                              "routes": [
+                                {
+                                  "condition": "length(31.results) > 0",
+                                  "label": "Exact dup → merge",
+                                  "flow": [
+                                    {
+                                      "id": 34,
+                                      "module": "hubspot:UpdateContact",
+                                      "mapper": {
+                                        "contactId": "{{31.results[1].id}}",
+                                        "properties": {
+                                          "last_form_submission": "{{2.received_at}}",
+                                          "form_payload": "{{json(1)}}"
+                                        }
+                                      },
+                                      "metadata": { "designer": { "x": 4500, "y": 100, "name": "Append to Existing Contact" } }
+                                    },
+                                    {
+                                      "id": 35,
+                                      "module": "slack:PostMessage",
+                                      "mapper": {
+                                        "channel": "#sales-alerts",
+                                        "text": "🔁 Existing contact ({{31.results[1].properties.firstname}} at {{1.company_name}}) submitted a new form. Owner: <@{{31.results[1].properties.hubspot_owner_id}}>"
+                                      },
+                                      "metadata": { "designer": { "x": 4800, "y": 100, "name": "Notify Owning Rep" } }
+                                    }
+                                  ]
+                                },
+                                {
+                                  "condition": "{{32.score}} >= 88",
+                                  "label": "Fuzzy dup → review",
+                                  "flow": [
+                                    {
+                                      "id": 36,
+                                      "module": "slack:PostInteractive",
+                                      "mapper": {
+                                        "channel": "#dedup-review",
+                                        "blocks": "[{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"⚠️ Possible duplicate: *{{1.company_name}}* vs existing *{{32.match.name}}* (score: {{32.score}})\"}},{\"type\":\"actions\",\"elements\":[{\"type\":\"button\",\"text\":{\"type\":\"plain_text\",\"text\":\"Treat as new\"},\"value\":\"new\"},{\"type\":\"button\",\"text\":{\"type\":\"plain_text\",\"text\":\"Merge\"},\"value\":\"merge\"}]}]"
+                                      },
+                                      "metadata": { "designer": { "x": 4500, "y": 300, "name": "Slack: Human Review" } }
+                                    }
+                                  ]
+                                },
+                                {
+                                  "condition": "length(31.results) = 0 AND {{32.score}} < 88",
+                                  "label": "Net new → Agent 4",
+                                  "flow": [
+                                    {
+                                      "id": 40,
+                                      "module": "comment:AgentBoundary",
+                                      "parameters": { "comment": "═══════════ AGENT 4: TAM → SQL SCORING ═══════════" },
+                                      "metadata": { "designer": { "x": 4500, "y": 500, "name": "Agent 4 Start" } }
+                                    },
+                                    {
+                                      "id": 41,
+                                      "module": "anthropic:CreateMessage",
+                                      "version": 2,
+                                      "parameters": {
+                                        "model": "claude-sonnet-4-20250514",
+                                        "max_tokens": 1500,
+                                        "temperature": 0.2
+                                      },
+                                      "mapper": {
+                                        "system": "You are a B2B supply chain lead qualification analyst. Extract BANT-S signals from the lead data and return strict JSON matching the provided schema. Do not invent facts. Cite the source field for every claim.",
+                                        "messages": [
+                                          { "role": "user", "content": "Lead data:\n{{json(13)}}\n\nValidation results:\n{{json(21)}}{{json(22)}}{{json(23)}}{{json(24)}}\n\nReturn JSON: {budget_band, budget_evidence, authority_tier, authority_evidence, need_signals, need_evidence, timeline_window_days, timeline_evidence, sc_fit_score, sc_fit_evidence}" }
+                                        ]
+                                      },
+                                      "metadata": { "designer": { "x": 4800, "y": 500, "name": "Claude: BANT-S Extract" } }
+                                    },
+                                    {
+                                      "id": 42,
+                                      "module": "anthropic:CreateMessage",
+                                      "version": 2,
+                                      "parameters": {
+                                        "model": "claude-sonnet-4-20250514",
+                                        "max_tokens": 800,
+                                        "temperature": 0
+                                      },
+                                      "mapper": {
+                                        "system": "You are a deterministic scoring engine. Apply the weighted BANT-S formula: budget×0.25 + authority×0.20 + need×0.20 + timeline×0.15 + sc_fit×0.20. Return JSON: {sql_score, tier, reasoning, recommended_owner, recommended_play}.",
+                                        "messages": [
+                                          { "role": "user", "content": "BANT-S signals:\n{{41.content}}\n\nScoring rubric:\n{{file:lead_scoring_model.json}}" }
+                                        ]
+                                      },
+                                      "metadata": { "designer": { "x": 5100, "y": 500, "name": "Claude: Composite Score" } }
+                                    },
+                                    {
+                                      "id": 43,
+                                      "module": "builtin:BasicRouter",
+                                      "metadata": { "designer": { "x": 5400, "y": 500, "name": "🚪 Phase Gate 4" } },
+                                      "routes": [
+                                        {
+                                          "condition": "{{42.sql_score}} > 70",
+                                          "label": "SQL → Agent 5",
+                                          "flow": [
+                                            {
+                                              "id": 44,
+                                              "module": "hubspot:CreateDeal",
+                                              "mapper": {
+                                                "properties": {
+                                                  "dealname": "{{1.company_name}} - Inbound SQL",
+                                                  "dealstage": "sql_new",
+                                                  "amount": "{{42.estimated_acv}}",
+                                                  "hubspot_owner_id": "{{42.recommended_owner}}",
+                                                  "lead_id": "{{2.lead_id}}",
+                                                  "sql_score": "{{42.sql_score}}",
+                                                  "scoring_reasoning": "{{42.reasoning}}"
+                                                }
+                                              },
+                                              "metadata": { "designer": { "x": 5700, "y": 400, "name": "HubSpot: Create Deal" } }
+                                            },
+                                            {
+                                              "id": 50,
+                                              "module": "comment:AgentBoundary",
+                                              "parameters": { "comment": "═══════════ AGENT 5: OUTREACH ═══════════" },
+                                              "metadata": { "designer": { "x": 5700, "y": 600, "name": "Agent 5 Start" } }
+                                            },
+                                            {
+                                              "id": 51,
+                                              "module": "anthropic:CreateMessage",
+                                              "version": 2,
+                                              "parameters": {
+                                                "model": "claude-sonnet-4-20250514",
+                                                "max_tokens": 1200,
+                                                "temperature": 0.7
+                                              },
+                                              "mapper": {
+                                                "system": "{{file:prompts/outreach_drafting_v3.txt}}",
+                                                "messages": [
+                                                  { "role": "user", "content": "Lead: {{json(13)}}\nScoring: {{json(42)}}\nValidation: {{json(21)}}{{json(22)}}{{json(23)}}{{json(24)}}\n\nDraft 2 variants. Each must include only facts from the input. Return JSON: {variant_a: {subject, body, angle}, variant_b: {subject, body, angle}}" }
+                                                ]
+                                              },
+                                              "metadata": { "designer": { "x": 6000, "y": 600, "name": "Claude: Draft Email Variants" } }
+                                            },
+                                            {
+                                              "id": 52,
+                                              "module": "anthropic:CreateMessage",
+                                              "version": 2,
+                                              "parameters": {
+                                                "model": "claude-sonnet-4-20250514",
+                                                "max_tokens": 600,
+                                                "temperature": 0
+                                              },
+                                              "mapper": {
+                                                "system": "You are a fact-grounding auditor. For each factual claim in the email body, point to the exact source field in the input JSON. If any claim is unsourced, return {pass: false, unsourced_claims: [...]}.",
+                                                "messages": [
+                                                  { "role": "user", "content": "Email: {{51.content}}\nSource JSON: {{json(13)}}{{json(42)}}" }
+                                                ]
+                                              },
+                                              "metadata": { "designer": { "x": 6300, "y": 600, "name": "Claude: Fact-Ground Audit" } }
+                                            },
+                                            {
+                                              "id": 53,
+                                              "module": "slack:PostInteractive",
+                                              "mapper": {
+                                                "channel": "#lead-approvals",
+                                                "blocks": "[{\"type\":\"header\",\"text\":{\"type\":\"plain_text\",\"text\":\"🔥 New SQL: {{1.company_name}} (Score: {{42.sql_score}})\"}},{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"Owner: <@{{42.recommended_owner}}>\\nPlay: {{42.recommended_play}}\\n\\n*Variant A — {{51.variant_a.angle}}*\\n>{{51.variant_a.subject}}\\n>{{51.variant_a.body}}\\n\\n*Variant B — {{51.variant_b.angle}}*\\n>{{51.variant_b.subject}}\\n>{{51.variant_b.body}}\"}},{\"type\":\"actions\",\"elements\":[{\"type\":\"button\",\"text\":{\"type\":\"plain_text\",\"text\":\"✅ Send A\"},\"value\":\"send_a\",\"style\":\"primary\"},{\"type\":\"button\",\"text\":{\"type\":\"plain_text\",\"text\":\"✅ Send B\"},\"value\":\"send_b\",\"style\":\"primary\"},{\"type\":\"button\",\"text\":{\"type\":\"plain_text\",\"text\":\"✏️ Edit\"},\"value\":\"edit\"},{\"type\":\"button\",\"text\":{\"type\":\"plain_text\",\"text\":\"❌ Reject\"},\"value\":\"reject\",\"style\":\"danger\"}]}]"
+                                              },
+                                              "metadata": { "designer": { "x": 6600, "y": 600, "name": "🚪 Phase Gate 5: Slack Approval" } }
+                                            },
+                                            {
+                                              "id": 54,
+                                              "module": "trigger:WaitForCallback",
+                                              "parameters": {
+                                                "timeout_seconds": 7200,
+                                                "default_action": "escalate"
+                                              },
+                                              "metadata": { "designer": { "x": 6900, "y": 600, "name": "Wait for Rep Action" } }
+                                            },
+                                            {
+                                              "id": 55,
+                                              "module": "google_sheets:AddRow",
+                                              "mapper": {
+                                                "spreadsheet": "outreach_feedback_loop",
+                                                "sheet": "diffs",
+                                                "values": {
+                                                  "timestamp": "{{now}}",
+                                                  "lead_id": "{{2.lead_id}}",
+                                                  "variant_chosen": "{{54.variant}}",
+                                                  "original_subject": "{{51[54.variant].subject}}",
+                                                  "final_subject": "{{54.edited_subject}}",
+                                                  "original_body": "{{51[54.variant].body}}",
+                                                  "final_body": "{{54.edited_body}}",
+                                                  "rep": "{{54.user}}",
+                                                  "action": "{{54.action}}"
+                                                }
+                                              },
+                                              "metadata": { "designer": { "x": 7200, "y": 500, "name": "Capture Diff (Feedback Loop)" } }
+                                            },
+                                            {
+                                              "id": 56,
+                                              "module": "instantly:SendEmail",
+                                              "version": 1,
+                                              "parameters": {
+                                                "preflight_checks": ["spf", "dkim", "dmarc", "unsubscribe_link", "physical_address"]
+                                              },
+                                              "mapper": {
+                                                "mailbox": "{{42.recommended_owner}}_outreach",
+                                                "to": "{{1.business_email}}",
+                                                "subject": "{{54.edited_subject || 51[54.variant].subject}}",
+                                                "body_html": "{{54.edited_body || 51[54.variant].body}}",
+                                                "tracking": { "opens": true, "clicks": true, "replies": true }
+                                              },
+                                              "metadata": { "designer": { "x": 7200, "y": 700, "name": "Instantly: Send Email" } }
+                                            },
+                                            {
+                                              "id": 57,
+                                              "module": "hubspot:LogActivity",
+                                              "mapper": {
+                                                "dealId": "{{44.id}}",
+                                                "type": "email",
+                                                "subject": "{{54.edited_subject || 51[54.variant].subject}}",
+                                                "body": "{{54.edited_body || 51[54.variant].body}}",
+                                                "outcome": "sent"
+                                              },
+                                              "metadata": { "designer": { "x": 7500, "y": 700, "name": "HubSpot: Log Activity" } }
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "condition": "{{42.sql_score}} <= 70",
+                                          "label": "Not SQL → Nurture",
+                                          "flow": [
+                                            {
+                                              "id": 60,
+                                              "module": "hubspot:AddToList",
+                                              "mapper": {
+                                                "listId": "nurture_inbound_low_score",
+                                                "contactProperties": {
+                                                  "email": "{{1.business_email}}",
+                                                  "company": "{{1.company_name}}",
+                                                  "sql_score": "{{42.sql_score}}",
+                                                  "scoring_reasoning": "{{42.reasoning}}"
+                                                }
+                                              },
+                                              "metadata": { "designer": { "x": 5700, "y": 800, "name": "HubSpot: Add to Nurture" } }
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "condition": "{{25.validation_score}} <= 60 OR length(21.red_flags) > 0",
+                          "label": "Fail → log & exit",
+                          "flow": [
+                            {
+                              "id": 27,
+                              "module": "bigquery:Insert",
+                              "mapper": {
+                                "table": "lead_pipeline_outcomes",
+                                "row": {
+                                  "lead_id": "{{2.lead_id}}",
+                                  "terminal_state": "validation_failed",
+                                  "score": "{{25.validation_score}}",
+                                  "red_flags": "{{21.red_flags}}",
+                                  "timestamp": "{{now}}"
+                                }
+                              },
+                              "metadata": { "designer": { "x": 3600, "y": 600, "name": "Log Failure" } }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "condition": "{{13.linkedin_data}} = null AND {{13.apollo_data}} = null",
+                  "label": "Quarantine",
+                  "flow": [
+                    {
+                      "id": 15,
+                      "module": "bigquery:Insert",
+                      "mapper": {
+                        "table": "lead_quarantine",
+                        "row": {
+                          "lead_id": "{{2.lead_id}}",
+                          "reason": "no_enrichment_data",
+                          "raw_form": "{{json(1)}}"
+                        }
+                      },
+                      "metadata": { "designer": { "x": 2400, "y": 300, "name": "Quarantine: No Enrichment" } }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errorHandlers": {
+    "default": {
+      "module": "util:ErrorRouter",
+      "policies": [
+        { "errorType": "RateLimitError", "action": "exponential_backoff", "max_retries": 3 },
+        { "errorType": "ServiceUnavailable", "action": "park_in_retry_queue", "retry_cron": "*/15 * * * *" },
+        { "errorType": "SchemaValidationError", "action": "quarantine", "alert_channel": "#ai-ops-alerts" },
+        { "errorType": "LLMRefusal", "action": "fallback_template", "alert_channel": "#ai-ops-alerts" },
+        { "errorType": "Unknown", "action": "pagerduty", "service_key": "supply_chain_lead_pipeline" }
+      ]
+    }
+  },
+  "observability": {
+    "logging": {
+      "destination": "bigquery://analytics.lead_pipeline_logs",
+      "fields": ["lead_id", "agent", "input_hash", "output_hash", "latency_ms", "cost_usd", "gate_decision", "timestamp"]
+    },
+    "metrics": {
+      "dashboards": ["looker://dashboards/lead-pipeline-health"],
+      "alerts": [
+        { "metric": "validation_pass_rate", "threshold": "<70%", "window": "1h", "channel": "#ai-ops-alerts" },
+        { "metric": "sql_score_drift", "threshold": ">5pp", "window": "7d", "channel": "#ai-ops-alerts" },
+        { "metric": "rep_approval_rate", "threshold": "<75%", "window": "7d", "channel": "#sales-leadership" },
+        { "metric": "daily_spend", "threshold": ">80% of budget", "window": "1d", "channel": "#finance-alerts" }
+      ]
+    },
+    "healthcheck": {
+      "scenario_id": "supply_chain_lead_pipeline_heartbeat",
+      "interval_minutes": 15,
+      "endpoint": "https://healthcheck.io/ping/{{secret:HEALTHCHECK_UUID}}"
+    }
+  }
+}

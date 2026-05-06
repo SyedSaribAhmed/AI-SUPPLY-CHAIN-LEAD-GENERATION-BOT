@@ -1,0 +1,20 @@
+%% Error Handling & Observability
+%% Classification and recovery paths for any agent failure.
+
+flowchart TD
+    AGENT[Any Agent] -->|exception| EH[Error Handler Module]
+    EH --> CLASS{Classify}
+    CLASS -->|API rate limit| BACK[Exponential backoff<br/>retry 3x]
+    CLASS -->|API down| QUEUE[Park in retry queue<br/>cron retries every 15min]
+    CLASS -->|Schema fail| QUAR[Quarantine record<br/>alert ops in Slack]
+    CLASS -->|LLM refusal| FB2[Fall back to template<br/>flag for review]
+    CLASS -->|Unknown| PAGE[PagerDuty alert<br/>+ full payload to Sentry]
+
+    BACK --> RESUME[Resume pipeline]
+    QUEUE --> RESUME
+    QUAR --> HUMAN[Human triage]
+    FB2 --> HUMAN
+
+    style EH fill:#ffebee,stroke:#c62828
+    style CLASS fill:#fffde7,stroke:#f9a825
+    style PAGE fill:#ffebee,stroke:#c62828

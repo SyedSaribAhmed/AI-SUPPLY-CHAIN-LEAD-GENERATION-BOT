@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "model_id": "supply_chain_bant_s_v3",
+  "version": "3.2.1",
+  "last_updated": "2026-04-28",
+  "owner": "AI Ops",
+  "description": "BANT-S scoring model for inbound supply chain leads. BANT-S = Budget, Authority, Need, Timeline, Supply-chain fit. All five axes are scored 0-100, then composite is a weighted sum.",
+  "validation_changelog": [
+    { "version": "3.0.0", "date": "2026-01-15", "change": "Initial production release" },
+    { "version": "3.1.0", "date": "2026-02-22", "change": "Increased Budget weight from 0.20 to 0.25 after rep feedback that small-spend leads converted poorly" },
+    { "version": "3.2.0", "date": "2026-04-10", "change": "Added 'expansion' to need_signals after Q1 trend analysis" },
+    { "version": "3.2.1", "date": "2026-04-28", "change": "Lowered SQL threshold from 75 to 70 — recall was lagging precision" }
+  ],
+
+  "weights": {
+    "budget": 0.25,
+    "authority": 0.20,
+    "need": 0.20,
+    "timeline": 0.15,
+    "sc_fit": 0.20,
+    "_validation": "weights must sum to 1.00"
+  },
+
+  "thresholds": {
+    "sql_minimum": 70,
+    "tier_hot_minimum": 85,
+    "tier_warm_minimum": 70,
+    "tier_cold_minimum": 50,
+    "tier_disqualified_below": 50,
+    "validation_minimum": 60,
+    "fuzzy_dedup_threshold": 88
+  },
+
+  "rubrics": {
+
+    "budget": {
+      "description": "Score based on annual freight spend band, validated against Apollo revenue and Perplexity-confirmed scale.",
+      "scale": [
+        { "band": "over_10M", "score": 100, "rationale": "Top-tier ICP. High ACV potential." },
+        { "band": "5M_to_10M", "score": 85, "rationale": "Tier 1 ICP." },
+        { "band": "1M_to_5M", "score": 70, "rationale": "Tier 2 ICP. Sweet spot for our mid-market motion." },
+        { "band": "500k_to_1M", "score": 45, "rationale": "Tier 3. Worth nurturing, not immediate SQL." },
+        { "band": "under_500k", "score": 20, "rationale": "Below profitability floor for managed service." }
+      ],
+      "validation_check": "If self-reported band > 5M but Apollo revenue < 10M total, downgrade by one tier (probable misreport)."
+    },
+
+    "authority": {
+      "description": "Score based on contact's title and decision-making power.",
+      "scale": [
+        { "tier": "c_suite", "score": 100, "examples": ["CEO", "COO", "CFO", "CSCO", "Chief Supply Chain Officer"] },
+        { "tier": "decision_maker", "score": 90, "examples": ["VP of Supply Chain", "VP Logistics", "Director of Logistics", "Head of Procurement"] },
+        { "tier": "influencer", "score": 60, "examples": ["Manager Logistics", "Senior Analyst Supply Chain", "Procurement Lead"] },
+        { "tier": "user", "score": 30, "examples": ["Logistics Coordinator", "Shipping Specialist", "Analyst"] },
+        { "tier": "unknown", "score": 20, "rationale": "Title missing or generic. Penalty until clarified." }
+      ]
+    },
+
+    "need": {
+      "description": "Score based on number and severity of pain signals extracted from the form pain_point field and Perplexity context.",
+      "signals": {
+        "capacity_constraint": { "weight": 25, "keywords": ["capacity", "peak season", "can't ship", "backlog", "stockout"] },
+        "cost_pressure": { "weight": 20, "keywords": ["cost", "expensive", "rate increase", "budget", "margin"] },
+        "visibility_gap": { "weight": 25, "keywords": ["visibility", "tracking", "where is", "ETA", "lost shipment"] },
+        "compliance_risk": { "weight": 30, "keywords": ["audit", "compliance", "customs", "FDA", "DOT", "hazmat regulation"] },
+        "service_failure": { "weight": 30, "keywords": ["damaged", "delayed", "missed delivery", "claim", "switching from"] },
+        "expansion": { "weight": 15, "keywords": ["new market", "expanding", "scaling", "opening warehouse"] },
+        "diversification": { "weight": 10, "keywords": ["second source", "diversify", "backup carrier", "redundancy"] }
+      },
+      "scoring_formula": "min(100, sum of signal weights present) — capped at 100"
+    },
+
+    "timeline": {
+      "description": "Score based on buying urgency.",
+      "scale": [
+        { "window": "Immediate", "score": 100, "days": "<30" },
+        { "window": "1-3 months", "score": 85, "days": "30-90" },
+        { "window": "3-6 months", "score": 60, "days": "90-180" },
+        { "window": "Exploring", "score": 30, "days": ">180" }
+      ],
+      "boost_conditions": [
+        { "condition": "Perplexity confirms RFP open", "boost": "+15" },
+        { "condition": "Contract renewal in <90 days (per Perplexity Q4)", "boost": "+10" }
+      ]
+    },
+
+    "sc_fit": {
+      "description": "Supply chain fit — how well the lead's operational profile matches our service network and capability.",
+      "components": {
+        "mode_match": {
+          "weight": 40,
+          "scoring": "100 if all requested modes are core competencies; 60 if partial; 0 if none"
+        },
+        "lane_match": {
+          "weight": 35,
+          "scoring": "100 if origin+destination within our active network; 60 if one side covered; 0 if neither",
+          "core_lanes": [
+            "China → US West Coast",
+            "China → US East Coast",
+            "Vietnam → US West Coast",
+            "Mexico → US (cross-border)",
+            "US Domestic (FTL/LTL)",
+            "EU → US (Atlantic)"
+          ]
+        },
+        "commodity_match": {
+          "weight": 25,
+          "scoring": "100 if commodity type is core; 70 if standard; 40 if specialist (cold-chain, hazmat, oversized) requires partner"
+        }
+      }
+    }
+  },
+
+  "tier_definitions": {
+    "Hot": {
+      "score_range": "85-100",
+      "sla_to_outreach": "30 minutes (business hours)",
+      "owner_assignment": "Senior SDR via round-robin within tier",
+      "play": "Direct outreach, executive intro offer, fast-track to discovery call"
+    },
+    "Warm": {
+      "score_range": "70-84",
+      "sla_to_outreach": "4 hours (business hours)",
+      "owner_assignment": "SDR via round-robin",
+      "play": "Standard outreach with case study, 3-touch sequence"
+    },
+    "Cold": {
+      "score_range": "50-69",
+      "sla_to_outreach": "Nurture, no direct outreach",
+      "owner_assignment": "Marketing",
+      "play": "Add to nurture sequence; revisit in 30 days"
+    },
+    "Disqualified": {
+      "score_range": "0-49",
+      "sla_to_outreach": "None",
+      "owner_assignment": "Archive",
+      "play": "No action; record retained for 12 months for audit"
+    }
+  },
+
+  "calibration": {
+    "frequency": "weekly",
+    "method": "Rep ground-truth labels on 50-lead random sample compared to model scores. Compute precision, recall, F1 per tier.",
+    "drift_alert_threshold": "Precision drops >5pp week-over-week OR F1 drops >3pp",
+    "retraining_trigger": "If drift persists 2 consecutive weeks, AI Ops opens recalibration ticket. Weights and rubrics adjusted with sales lead sign-off.",
+    "fairness_audit": "Quarterly disaggregation by company size band, region, industry. Investigate any group with conversion delta >10pp from mean."
+  },
+
+  "ground_truth_definition": {
+    "true_positive": "Lead scored as SQL by model AND rep approved AND prospect responded positively within 14 days",
+    "false_positive": "Lead scored as SQL by model AND rep rejected at gate 5 OR prospect responded with disqualification within 14 days",
+    "false_negative": "Lead scored below SQL by model BUT later requalified manually by rep AND converted",
+    "true_negative": "Lead scored below SQL by model AND no manual override AND no conversion"
+  }
+}
